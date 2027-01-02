@@ -6,7 +6,7 @@
  * …/abonnieren, Aktionen über die Dienste.
  * Optionen: titel, bereich (alle, umkreis oder Name eines Suchworts).
  */
-const VERSION = "1.13.0";
+const VERSION = "1.14.0";
 const DOMAIN = "pebs_news";
 const HERKUNFT = "peBs News";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -918,6 +918,12 @@ const pebsStand = (zeit) => {
 // nach oben hinausgeschoben war. Am Aufbau der Karte ändert sich nichts: Pfeil und Zeile unten sind reine Gestaltung
 // (::after), der Tipp auf die Zeile unten wird an der Wurzel abgefangen; die Karte erfährt das Zuklappen wie gewohnt über
 // „toggle“. Ausnehmen: <details data-pebs-klapp="aus"> (z. B. Menüs, die nur wie ein Aufklapp-Bereich gebaut sind).
+// Bereiche mit eigenem Verfahren (die Karte merkt sich selbst, was offen ist, und zeichnet neu; ab 02.01.2027): In die Zeile
+// oben kommt ${PebsKlappen.kopf(offen)} – Doppelpfeil rechts, mit kopf(offen, true) steht davor „aufklappen“ bzw.
+// „zuklappen“, mit kopf(offen, false, true) sitzt der Pfeil oben (der aufgeklappte Inhalt steckt in derselben Zeile). Ans
+// Ende des offenen Bereichs kommt ${PebsKlappen.fuss(`data-aktion="…"`)} mit genau den data-Angaben der Zeile oben: eine
+// Zeile über die ganze Breite, die dasselbe auslöst; danach rollt die Zeile oben wieder ins Bild. Ein kleiner Knopf oder Link,
+// der darunter etwas aufklappt, bekommt ${PebsKlappen.kopfKlein(offen)}: kleiner Doppelpfeil hinter dem Text.
 // Einbinden: PebsKlappen.anbinden(shadowRoot) – auch für Fenster mit eigener Wurzel; mehrfaches Anbinden schadet nicht.
 class PebsKlappen {
   static anbinden(wurzel) {
@@ -941,6 +947,47 @@ class PebsKlappen {
     }
     if (typeof wurzel.addEventListener !== "function") return;
     wurzel.addEventListener("click", (e) => this.klick(e));
+    wurzel.addEventListener("click", (e) => this.fussKlick(e), true);
+    wurzel.addEventListener("keydown", (e) => {
+      if (e.defaultPrevented || (e.key !== "Enter" && e.key !== " ") || !e.target?.classList?.contains("pebs-klapp-fuss")) return;
+      e.preventDefault();
+      e.target.click();
+    });
+  }
+
+  // Angaben für die Zeile oben eines Bereichs mit eigenem Verfahren
+  static kopf(auf, wort = false, innen = false) {
+    return ` data-pebs-kopf="${auf ? "auf" : "zu"}"${wort ? " data-pebs-wort" : ""}${innen ? " data-pebs-innen" : ""}`;
+  }
+
+  // kleiner Doppelpfeil hinter einem Knopf oder Link, der darunter etwas aufklappt
+  static kopfKlein(auf) {
+    return ` data-pebs-auf="${auf ? "auf" : "zu"}"`;
+  }
+
+  // Zeile „Zuklappen“ unten; angaben = dieselben data-Angaben wie in der Zeile oben
+  static fuss(angaben, text = "Zuklappen") {
+    return `<div class="pebs-klapp-fuss" role="button" tabindex="0" ${angaben}>${text}</div>`;
+  }
+
+  // Tipp auf „Zuklappen“ unten: Die Karte klappt selbst zu (gleiche data-Angaben) – hier rollt nur die Zeile oben ins Bild
+  fussKlick(e) {
+    const f = e.target?.closest?.(".pebs-klapp-fuss");
+    if (!f || typeof requestAnimationFrame !== "function") return;
+    const daten = [...f.attributes].filter((a) => a.name.startsWith("data-") && !/^data-pebs-(kopf|auf|wort|innen|weiter)$/.test(a.name));
+    if (!daten.length) return;
+    const passt = (el) => daten.every((a) => el.getAttribute(a.name) === a.value);
+    const wahl = daten.map((a) => `[${a.name}]`).join("");
+    const zeigen = (rest) => {
+      const kopf = [...this.wurzel.querySelectorAll(`[data-pebs-kopf]${wahl}, [data-pebs-auf]${wahl}`)].find(passt);
+      if (kopf && (kopf.getAttribute("data-pebs-kopf") || kopf.getAttribute("data-pebs-auf")) === "zu") {
+        if (typeof PebsPosition !== "undefined" && PebsPosition.zeigen) return PebsPosition.zeigen(kopf);
+        const r = kopf.getBoundingClientRect();
+        const hoehe = window.innerHeight || document.documentElement.clientHeight;
+        if (r.top < 64 || r.top > hoehe - 40) kopf.scrollIntoView({ block: "center", behavior: "auto" });
+      } else if (rest) setTimeout(() => zeigen(rest - 1), 120);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(() => zeigen(5)));
   }
 
   // Ein Klick, der den Bereich selbst trifft (nicht seinen Inhalt), und zwar in der Zeile ganz unten
@@ -995,6 +1042,35 @@ class PebsKlappen {
         margin: 8px 0 0; padding: 10px 30px 10px 4px; border-top: 1px solid var(--divider-color, rgba(127, 127, 127, 0.3));
         color: var(--secondary-text-color, #727272); font-size: 13px; font-weight: 400; text-align: left; cursor: pointer;
         background: ${hoch} right 4px center / 22px 22px no-repeat; -webkit-tap-highlight-color: transparent; }
+      [data-pebs-kopf] { position: relative; box-sizing: border-box; cursor: pointer; padding-right: 34px !important;
+        -webkit-tap-highlight-color: transparent; }
+      [data-pebs-kopf][data-pebs-innen] { padding-right: 0 !important; }
+      [data-pebs-kopf]::after { content: ""; position: absolute; right: 6px; top: 50%; width: 22px; height: 22px; margin: -11px 0 0;
+        padding: 0; border: 0; transform: none; background: #8a8a8a; pointer-events: none;
+        -webkit-mask: ${runter} center / 22px 22px no-repeat; mask: ${runter} center / 22px 22px no-repeat; }
+      [data-pebs-kopf="auf"]::after { -webkit-mask-image: ${hoch}; mask-image: ${hoch}; }
+      [data-pebs-kopf][data-pebs-innen]::after { top: 10px; margin: 0; }
+      [data-pebs-kopf][data-pebs-wort] { padding-right: 112px !important; }
+      [data-pebs-kopf][data-pebs-wort]::before { content: "aufklappen"; position: absolute; right: 31px; top: 50%; height: 20px;
+        margin: -10px 0 0; line-height: 20px; font-size: 12px; font-weight: 600; color: var(--primary-color, #03a9f4);
+        white-space: nowrap; pointer-events: none; }
+      [data-pebs-kopf="auf"][data-pebs-wort]::before { content: "zuklappen"; }
+      [data-pebs-kopf][data-pebs-wort]::after { background: var(--primary-color, #03a9f4); }
+      [data-pebs-auf]::after { content: ""; display: inline-block; flex: none; width: 16px; height: 16px; margin: 0 -2px 0 4px; padding: 0;
+        border: 0; vertical-align: -3px; background: currentColor; -webkit-mask: ${runter} center / 16px 16px no-repeat;
+        mask: ${runter} center / 16px 16px no-repeat; }
+      [data-pebs-auf="auf"]::after { -webkit-mask-image: ${hoch}; mask-image: ${hoch}; }
+      :is(.kpi, .kachel)[data-pebs-auf] { position: relative; }
+      :is(.kpi, .kachel)[data-pebs-auf]::after { position: absolute; top: 7px; right: 8px; margin: 0; background: #8a8a8a; }
+      .pebs-klapp-fuss { display: block; box-sizing: border-box; width: 100%; margin: 8px 0 2px; padding: 8px 34px 8px 10px;
+        min-height: 36px; line-height: 20px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 600; text-align: left;
+        color: var(--secondary-text-color, #727272); cursor: pointer; user-select: none; -webkit-user-select: none;
+        background: ${hoch} right 6px center / 22px 22px no-repeat rgba(127, 127, 127, 0.14);
+        -webkit-tap-highlight-color: transparent; }
+      @media (max-width: 480px) {
+        [data-pebs-kopf][data-pebs-wort] { padding-right: 34px !important; }
+        [data-pebs-kopf][data-pebs-wort]::before { display: none; }
+      }
     `;
   }
 }
@@ -2371,11 +2447,10 @@ class PebsNewsKarte extends HTMLElement {
     const auf = this._auf === a.id, neu = !a.gelesen;
     const themen = this._d.themen.filter((t) => a.themen.includes(t.id)).map((t) => t.name);
     const wo = [a.orte.length ? `${a.orte[0]}${a.km === null ? "" : ` (${zahl(a.km, a.km < 10 ? 1 : 0)} km)`}` : "", ...themen].filter(Boolean);
-    return `<article class="artikel${neu ? " neu" : ""}${auf ? " auf" : ""}${farbe ? " ing" : ""}" data-id="${esc(a.id)}"${farbe ? ` style="--g:${farbe}"` : ""}><button type="button" class="zeile" data-aktion="auf" data-artikel="${esc(a.id)}" aria-expanded="${auf}">
+    return `<article class="artikel${neu ? " neu" : ""}${auf ? " auf" : ""}${farbe ? " ing" : ""}" data-id="${esc(a.id)}"${farbe ? ` style="--g:${farbe}"` : ""}><button type="button" class="zeile" data-aktion="auf" data-artikel="${esc(a.id)}"${PebsKlappen.kopf(auf)} aria-expanded="${auf}">
       ${web(a.bild) && !auf ? `<span class="bild"><img src="${esc(a.bild)}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>` : ""}
       <span class="z-text"><span class="oben">${neu ? `<span class="neu-marke">NEU</span>` : ""}${this._marke(a)}${a.gemerkt ? `<ha-icon class="stern" icon="mdi:bookmark" title="Gemerkt"></ha-icon>` : ""}</span>
-      <b>${esc(a.titel)}</b>${wo.length ? `<small class="wo"><ha-icon icon="${a.orte.length ? "mdi:map-marker" : "mdi:tag-outline"}"></ha-icon>${esc(wo.join(" · "))}</small>` : ""}</span>
-      <ha-icon class="pfeil" icon="mdi:chevron-${auf ? "up" : "down"}"></ha-icon></button><p class="quelle"><a href="${esc(web(a.url))}" target="_blank" rel="noopener noreferrer" title="Artikel auf der Webseite öffnen">${esc(a.quelle)}<ha-icon icon="mdi:open-in-new"></ha-icon></a> · ${new Date(a.datum).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" })}, ${uhr(a.datum)} Uhr · ${alter(a.datum)}${a.auch.length ? ` · auch bei ${a.auch.length} anderen` : ""}</p>${auf ? this._ganz(a) : ""}</article>`;
+      <b>${esc(a.titel)}</b>${wo.length ? `<small class="wo"><ha-icon icon="${a.orte.length ? "mdi:map-marker" : "mdi:tag-outline"}"></ha-icon>${esc(wo.join(" · "))}</small>` : ""}</span></button><p class="quelle"><a href="${esc(web(a.url))}" target="_blank" rel="noopener noreferrer" title="Artikel auf der Webseite öffnen">${esc(a.quelle)}<ha-icon icon="mdi:open-in-new"></ha-icon></a> · ${new Date(a.datum).toLocaleDateString("de-DE", { weekday: "short", day: "2-digit", month: "2-digit", year: "numeric" })}, ${uhr(a.datum)} Uhr · ${alter(a.datum)}${a.auch.length ? ` · auch bei ${a.auch.length} anderen` : ""}</p>${auf ? this._ganz(a) : ""}</article>`;
   }
 
   _ganz(a) {
@@ -2399,8 +2474,8 @@ class PebsNewsKarte extends HTMLElement {
       ${web(a.bild) && pebsAnsehenDa() ? `<button type="button" class="knopf flach klein"${pebsAnsehen({ bild: a.bild, titel: a.titel, link: web(a.url), linkText: "Quelle", drucken: true })}><ha-icon icon="mdi:printer-outline"></ha-icon><span>Bild drucken</span></button>` : ""}
       <button type="button" class="knopf flach klein" data-aktion="aendern" data-artikel="${id}" data-was="gemerkt" data-wert="${a.gemerkt ? 0 : 1}"><ha-icon icon="mdi:bookmark${a.gemerkt ? "-remove" : "-plus"}-outline"></ha-icon><span>${a.gemerkt ? "Nicht mehr merken" : "Merken"}</span></button>
       <button type="button" class="knopf flach klein" data-aktion="aendern" data-artikel="${id}" data-was="gelesen" data-wert="0"><ha-icon icon="mdi:email-mark-as-unread"></ha-icon><span>Wieder neu</span></button>
-      ${this._admin ? `<button type="button" class="knopf flach klein" data-aktion="seite-aus" data-seite="${esc(a.rechner)}"><ha-icon icon="mdi:eye-off-outline"></ha-icon><span>${esc(a.rechner)} ausblenden</span></button>` : ""}
-      <button type="button" class="knopf flach klein" data-aktion="auf" data-artikel="${id}"><ha-icon icon="mdi:chevron-up"></ha-icon><span>Zuklappen</span></button></div>
+      ${this._admin ? `<button type="button" class="knopf flach klein" data-aktion="seite-aus" data-seite="${esc(a.rechner)}"><ha-icon icon="mdi:eye-off-outline"></ha-icon><span>${esc(a.rechner)} ausblenden</span></button>` : ""}</div>
+      ${PebsKlappen.fuss(`data-aktion="auf" data-artikel="${id}"`)}
       ${a.auch.length ? `<p class="leise">Dieselbe Meldung bei: ${a.auch.map((x) => `<a href="${esc(web(x.url))}" target="_blank" rel="noopener noreferrer">${esc(x.quelle)}${x.titel && x.titel !== a.titel ? `: ${esc(x.titel)}` : ""}</a>`).join(" · ")}</p>` : ""}</div>`;
   }
 
@@ -2473,7 +2548,7 @@ class PebsNewsKarte extends HTMLElement {
       "<b>Nur Aktuelles:</b> Gezeigt werden Artikel, die höchstens 2 Tage alt sind. Die Zahl der Tage änderst du hinter dem Zahnrad unter „Suche“.",
       "<b>Dieselbe Meldung</b> auf mehreren Seiten steht nur einmal in der Liste, die anderen Seiten stehen unten im Artikel. Das gilt auch, wenn eine andere Seite mit eigenen Worten über dasselbe Ereignis schreibt. Hast du die Meldung schon gelesen, kommt sie nicht noch einmal als neu.",
       "<b>Alte Artikel mit neuem Datum:</b> Manche Seiten veröffentlichen denselben Artikel Tage später noch einmal. Er wird 14 Tage lang wiedererkannt und nicht erneut gezeigt.",
-      "<b>Auf- und Zuklappen (neu in 1.10):</b> Jede aufklappbare Zeile zeigt rechts einen Doppelpfeil – nach unten heißt: lässt sich aufklappen, nach oben: ist offen. Du kannst die Zeile irgendwo antippen, nicht nur am Pfeil. Ein Tipp auf eine offene Überschrift klappt wieder zu, ebenso die Zeile „Zuklappen“ am Ende des aufgeklappten Bereichs. Neu in 1.11.1: Aufklappbare Zeilen sind hinterlegt (zugeklappt grau, offen hellgrün bzw. in den Einstellungen hellblau) und schmaler, in den Einstellungen gibt es keine Trennlinien und Leerräume mehr vor den Überschriften, und die Versionsnummer steht rechts in der Kopfzeile neben dem Pfeil.",
+      "<b>Auf- und Zuklappen (neu in 1.10):</b> Jede aufklappbare Zeile zeigt rechts einen Doppelpfeil – nach unten heißt: lässt sich aufklappen, nach oben: ist offen. Du kannst die Zeile irgendwo antippen, nicht nur am Pfeil. Ein Tipp auf eine offene Überschrift klappt wieder zu, ebenso die Zeile „Zuklappen“ am Ende des aufgeklappten Bereichs. Neu in 1.11.1: Aufklappbare Zeilen sind hinterlegt (zugeklappt grau, offen hellgrün bzw. in den Einstellungen hellblau) und schmaler, in den Einstellungen gibt es keine Trennlinien und Leerräume mehr vor den Überschriften, und die Versionsnummer steht rechts in der Kopfzeile neben dem Pfeil. Neu in 1.14: Am Ende einer offenen Meldung steht die Zeile „Zuklappen“ auf ganzer Breite statt eines kleinen Knopfs.",
       "<b>✕ zum Leeren:</b> Steht in einem Such- oder Eingabefeld etwas, zeigt es rechts ein ✕ – in Suchfeldern immer, in den anderen Feldern, während du darin schreibst (am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld; ein Suchfeld leert sich, ohne dass die Tastatur aufgeht. Strg+Z holt den Text gleich danach zurück. Datum und Uhrzeit haben kein ✕.",
     ]) : "") + (was === "einst" ? teil("suche", "mdi:magnify", "So funktioniert’s: Wörter und Umkreis", [
       "<b>Finden</b> bei „News allgemein“ sucht überall nach dem Wort und bekommt oben einen eigenen Knopf. Das Wort muss im Titel oder Vorspann stehen oder mindestens zweimal im Text. „E-Autos“ findet auch „E-Auto“, aber nicht „Elektroauto“: solche Wörter mit Komma dazuschreiben.",
