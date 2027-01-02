@@ -6,10 +6,15 @@
  * …/abonnieren, Aktionen über die Dienste.
  * Optionen: titel, bereich (alle, umkreis oder Name eines Suchworts).
  */
-const VERSION = "1.12.0";
+const VERSION = "1.13.0";
 const DOMAIN = "pebs_news";
 const HERKUNFT = "peBs News";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+/* Groß ansehen, zoomen und drucken in der gemeinsamen Ansicht des peBs Assistenten (ab dessen 1.122.0; gleich in allen
+   peBs-Karten): Merkmal für einen Link, Knopf oder ein Bild, den Tipp fängt der Assistent ab. Ohne ihn bleibt ein Link ein
+   gewöhnlicher Link; Knöpfe nur zeigen, wenn pebsAnsehenDa(). */
+const pebsAnsehen = (o) => ` data-pebs-ansehen="${esc(JSON.stringify(o))}"`;
+const pebsAnsehenDa = () => typeof window.pebsAssistent?.ansehen === "function";
 const norm = (s) => String(s ?? "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const zahl = (n, stellen = 0) => (Number(n) || 0).toLocaleString("de-DE", { maximumFractionDigits: stellen });
 const web = (u) => (/^https?:\/\//i.test(u || "") ? u : "");
@@ -2386,11 +2391,12 @@ class PebsNewsKarte extends HTMLElement {
       text = html + (liste ? "</ul>" : "");
     }
     const id = esc(a.id);
-    return `<div class="ganz">${web(a.bild) ? `<div class="pebs-zb"><img class="titelbild" src="${esc(a.bild)}" alt="" referrerpolicy="no-referrer"></div>` : ""}
+    return `<div class="ganz">${web(a.bild) ? `<div class="pebs-zb"><img class="titelbild" src="${esc(a.bild)}" alt="" referrerpolicy="no-referrer"${pebsAnsehen({ bild: a.bild, titel: a.titel, link: web(a.url), linkText: "Quelle" })}></div>` : ""}
       ${a.orte.length > 1 ? `<p class="leise">Orte: ${esc(a.orte.join(", "))}</p>` : ""}
       ${a.ganz ? "" : this._hinweis("", "mdi:text-short", "Hier ist nur ein Auszug lesbar, der ganze Text steht auf der Webseite.")}<div class="text">${text}</div>
       <div class="knoepfe"><a class="knopf klein" href="${esc(web(a.url))}" target="_blank" rel="noopener noreferrer"><ha-icon icon="mdi:open-in-new"></ha-icon><span>Quelle öffnen</span></a>
       <button type="button" class="knopf flach klein" data-aktion="weiterleiten" data-artikel="${id}"><ha-icon icon="mdi:share-variant"></ha-icon><span>Weiterleiten</span></button>
+      ${web(a.bild) && pebsAnsehenDa() ? `<button type="button" class="knopf flach klein"${pebsAnsehen({ bild: a.bild, titel: a.titel, link: web(a.url), linkText: "Quelle", drucken: true })}><ha-icon icon="mdi:printer-outline"></ha-icon><span>Bild drucken</span></button>` : ""}
       <button type="button" class="knopf flach klein" data-aktion="aendern" data-artikel="${id}" data-was="gemerkt" data-wert="${a.gemerkt ? 0 : 1}"><ha-icon icon="mdi:bookmark${a.gemerkt ? "-remove" : "-plus"}-outline"></ha-icon><span>${a.gemerkt ? "Nicht mehr merken" : "Merken"}</span></button>
       <button type="button" class="knopf flach klein" data-aktion="aendern" data-artikel="${id}" data-was="gelesen" data-wert="0"><ha-icon icon="mdi:email-mark-as-unread"></ha-icon><span>Wieder neu</span></button>
       ${this._admin ? `<button type="button" class="knopf flach klein" data-aktion="seite-aus" data-seite="${esc(a.rechner)}"><ha-icon icon="mdi:eye-off-outline"></ha-icon><span>${esc(a.rechner)} ausblenden</span></button>` : ""}
@@ -2481,6 +2487,7 @@ class PebsNewsKarte extends HTMLElement {
       "<b>Nicht alles im Internet</b> ist auffindbar: Gezeigt wird, was die Nachrichtensuche kennt und was deine Quellen melden. Fehlt eine Seite, trag sie unter „Quellen“ ein.",
     ]) : "") + (was === "allgemein" ? teil("leiste", "mdi:help-circle-outline", "Fragezeichen und Zahnrad (neu in 1.11)", [
       "<b>Mit zwei Fingern zoomen (neu in 1.12):</b> Das Bild eines geöffneten Artikels lässt sich mit zwei Fingern größer und kleiner ziehen; die Stelle zwischen den Fingern bleibt stehen, mit einem Finger schiebst du den Ausschnitt. Am Rechner: Strg + Mausrad. Gezoomt wird nur die Datei in ihrem Rahmen, nicht die ganze Seite.",
+      "<b>Groß ansehen und drucken (neu in 1.13):</b> Das Bild eines geöffneten Artikels öffnet beim Antippen groß, darunter steht „Bild drucken“. Dort gibt es Plus und Minus, zwei Finger zum Zoomen und „Drucken“: Das schickt es direkt an den Drucker zu Hause (Schwarzweiß voreingestellt; Farbe, Seiten und Exemplare wählst du vorher), gespeichert wird nichts. Das Kreuz oder die Zurück-Taste schließt die Ansicht, du bist wieder an derselben Stelle. Braucht den peBs Assistenten (ab 1.122). Zum Drucken holt Home Assistant das Bild von der Nachrichtenseite.",
       "Alle Erklärungen stehen jetzt hinter dem <b>Fragezeichen</b> rechts über der Karte: „Zur Liste“ und „Allgemein“, bei offenen Einstellungen zuerst „Zu den Einstellungen“.",
       "Das <b>Zahnrad</b> daneben öffnet Wörter, Umkreis, Quellen und Einstellungen direkt unter der Zeile – die Artikel bleiben darunter stehen. Dort stehen auch die Schalter „Im Menü mitzählen“.",
       "Nur die beiden Zeichen öffnen. Der Bereich ist grün (Erklärungen) bzw. blau (Einstellungen) umrandet und lässt sich oben und unten über die Zeile mit dem Pfeil schließen.",
