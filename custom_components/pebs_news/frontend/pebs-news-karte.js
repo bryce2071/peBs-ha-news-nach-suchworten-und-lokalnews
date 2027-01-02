@@ -6,7 +6,7 @@
  * …/abonnieren, Aktionen über die Dienste.
  * Optionen: titel, bereich (alle, umkreis oder Name eines Suchworts).
  */
-const VERSION = "1.11.1";
+const VERSION = "1.12.0";
 const DOMAIN = "pebs_news";
 const HERKUNFT = "peBs News";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -996,6 +996,154 @@ class PebsKlappen {
 PebsKlappen.gebunden = new WeakMap();
 // ------------------------------------------------------------------ Ende „Auf- und Zuklappen“
 
+// ------------------------------------------------------------------ Mit zwei Fingern zoomen (gleich in allen peBs-Karten)
+// Jede angezeigte Datei (Seiten eines PDFs, Bild, Foto) lässt sich mit zwei Fingern größer und kleiner ziehen – die Stelle
+// zwischen den Fingern bleibt dabei stehen. Am Rechner dasselbe mit Strg + Mausrad bzw. der Zwei-Finger-Geste am Touchpad.
+// Gezoomt wird nur die Datei in ihrem Rahmen (der Behälter mit eigenem Rollbalken), nie die ganze Seite.
+// Einbinden: PebsZoom.anbinden(shadowRoot, { wahl, stand, ende, min, max }) – mehrfaches Anbinden schadet nicht.
+//   wahl   CSS-Auswahl der Behälter (rollbar, enthalten <img> bzw. <canvas>), z. B. ".ent-dok-seiten"
+//   stand  (behaelter) → jetziger Zoom der Karte (1 = so breit wie der Platz); fehlt er, merkt sich der Baustein den Zoom
+//   ende   (behaelter, zoom) → nach der Geste: die Karte übernimmt den Zoom (Knöpfe, Prozent, PDF scharf neu zeichnen)
+// Während der Geste setzt der Baustein nur die Breite der Bilder/Seiten (Höhe folgt) und hält die Stelle fest; der Behälter
+// trägt solange die Klasse „pebs-zoomt“, mit Zoom über 1 die Klasse „pebs-gezoomt“ (z. B. für align-items: flex-start).
+// Im CSS der Karte für die Behälter: touch-action: pan-x pan-y (sonst zoomt mancher Browser die ganze Seite).
+// Einzelnes Foto ohne Zoom-Knöpfe: <div class="pebs-zb"><img …></div>, dazu { wahl: ".pebs-zb", min: 1 } ohne stand/ende und
+// im CSS .pebs-zb { overflow: auto; max-height: …; touch-action: pan-x pan-y; } – bei 100 % sieht es aus wie vorher.
+// PDF nach der Geste: PebsZoom.scharf(…) zeichnet die Seiten in der neuen Größe nach und tauscht sie erst aus, wenn sie
+// fertig sind (kein weißes Aufblitzen, der Ausschnitt bleibt). PebsZoom.skala(…) begrenzt die Bildpunkte je Seite.
+const PebsZoom = {
+  MIN: 0.5,
+  MAX: 5, // gleiche Grenzen wie in der Vorschau des peBs Assistenten (dort eigenes Verfahren: _fingerZoom)
+  PIXEL: 16000000, // höchstens so viele Bildpunkte je gezeichneter Seite – mehr zeigt das Gerät als leere Fläche
+  PIXEL_ALLE: 80000000, // und für alle gezeichneten Seiten zusammen (Arbeitsspeicher am Handy)
+  /* Maßstab für pdf.js: Seite v1 (Maßstab 1) in css Pixel Breite, scharf für die Pixeldichte, aber nie zu groß */
+  skala(v1, css, seiten = 1) {
+    const dichte = Math.min(window.devicePixelRatio || 1, 3);
+    const grenze = Math.min(PebsZoom.PIXEL, PebsZoom.PIXEL_ALLE / Math.max(1, seiten));
+    return Math.min((css / v1.width) * dichte, Math.sqrt(grenze / Math.max(1, v1.width * v1.height)));
+  },
+  /* Gezeichnete Seiten (canvas 1 = Seite 1 …) in ihrer jetzigen Breite scharf neu zeichnen. gilt() = false bricht ab. */
+  async scharf(pdf, behaelter, gilt, aufgaben = []) {
+    const alte = [...behaelter.querySelectorAll("canvas")];
+    for (let i = 0; i < alte.length; i++) {
+      if (!gilt()) return;
+      try {
+        const seite = await pdf.getPage(i + 1);
+        const alt = alte[i];
+        const viewport = seite.getViewport({ scale: PebsZoom.skala(seite.getViewport({ scale: 1 }), alt.offsetWidth, alte.length) });
+        const neu = document.createElement("canvas");
+        neu.width = Math.floor(viewport.width);
+        neu.height = Math.floor(viewport.height);
+        neu.className = alt.className;
+        neu.style.cssText = alt.style.cssText;
+        const aufgabe = seite.render({ canvas: neu, viewport });
+        aufgaben.push(aufgabe);
+        await aufgabe.promise;
+        if (!gilt()) return;
+        neu.style.cssText = alt.style.cssText;
+        alt.replaceWith(neu);
+      } catch (_err) { return; } // abgebrochen: die bisherigen Seiten bleiben stehen
+    }
+  },
+  anbinden(wurzel, wahlen = {}) {
+    if (!wurzel || !wahlen.wahl) return;
+    const liste = wurzel.__pebsZoom || (wurzel.__pebsZoom = []);
+    if (liste.some((w) => w.wahl === wahlen.wahl)) return;
+    liste.push(wahlen);
+    if (liste.length > 1) return; // die Hörer gibt es schon
+    let g = null; // laufende Geste
+    const finde = (ziel) => {
+      for (const w of liste) {
+        const el = ziel?.closest?.(w.wahl);
+        if (el) return { el, w };
+      }
+      return null;
+    };
+    const teile = (el) => [...el.querySelectorAll("img, canvas")].filter((t) => t.offsetWidth > 0);
+    const beginnen = (el, w, x, y) => {
+      const jetzt = Number(w.stand ? w.stand(el) : el.__pebsZ) || 1;
+      const alle = teile(el);
+      // die Stelle unter den Fingern: das Bild bzw. die Seite dort und der Punkt darin als Anteil
+      const weg = (t) => { const q = t.getBoundingClientRect(); return Math.max(q.top - y, y - q.bottom, 0); };
+      const bei = alle.length ? alle.reduce((m, t) => (weg(t) < weg(m) ? t : m)) : null;
+      const q = bei?.getBoundingClientRect();
+      return {
+        el, w, z0: jetzt, z: jetzt, bei,
+        rx: q ? (x - q.left) / q.width : 0, ry: q ? (y - q.top) / q.height : 0,
+        teile: alle.map((t) => ({ t, basis: t.offsetWidth / jetzt })),
+      };
+    };
+    const setzen = (z, x, y) => {
+      z = Math.min(g.w.max || PebsZoom.MAX, Math.max(g.w.min || PebsZoom.MIN, z));
+      g.z = z; g.x = x; g.y = y;
+      const normal = !g.w.ende && z <= 1.01; // einzelnes Foto: bei 100 % wieder genau wie vorher
+      for (const { t, basis } of g.teile) {
+        t.style.maxWidth = t.style.maxHeight = normal ? "" : "none";
+        t.style.width = normal ? "" : `${Math.round(basis * z)}px`;
+        t.style.height = normal ? "" : "auto";
+      }
+      g.el.classList.add("pebs-zoomt");
+      g.el.classList.toggle("pebs-gezoomt", z > 1.01);
+      const q = g.bei?.getBoundingClientRect();
+      if (!q) return;
+      g.el.scrollLeft += q.left + g.rx * q.width - x;
+      g.el.scrollTop += q.top + g.ry * q.height - y;
+    };
+    const beenden = () => {
+      if (!g) return;
+      if (g.x !== undefined && g.z !== 1 && Math.abs(g.z - 1) < 0.06) setzen(1, g.x, g.y); // knapp daneben: wieder volle Breite
+      const fertig = g;
+      g = null;
+      fertig.el.classList.remove("pebs-zoomt");
+      const z = Math.round(fertig.z * 100) / 100;
+      fertig.el.__pebsZ = z;
+      if (Math.abs(z - fertig.z0) < 0.005) return;
+      try { fertig.w.ende?.(fertig.el, z); } catch (_err) { /* die Ansicht bleibt, wie sie ist */ }
+    };
+    const mitte = (a, b) => [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2];
+    const abstand = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
+
+    wurzel.addEventListener("touchstart", (ev) => {
+      if (ev.touches.length !== 2) { if (ev.touches.length > 2) beenden(); return; }
+      const f = finde(ev.target);
+      if (!f) return;
+      const [a, b] = ev.touches;
+      const [x, y] = mitte(a, b);
+      g = beginnen(f.el, f.w, x, y);
+      g.d0 = abstand(a, b);
+      if (ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+    wurzel.addEventListener("touchmove", (ev) => {
+      if (!g || ev.touches.length !== 2) return;
+      if (ev.cancelable) ev.preventDefault();
+      const [a, b] = ev.touches;
+      const [x, y] = mitte(a, b);
+      setzen(g.z0 * (abstand(a, b) / g.d0), x, y);
+    }, { passive: false });
+    const los = (ev) => { if (g && ev.touches.length < 2) beenden(); };
+    wurzel.addEventListener("touchend", los);
+    wurzel.addEventListener("touchcancel", los);
+
+    // Rechner: Strg + Mausrad, Zwei-Finger-Geste am Touchpad (kommt als Mausrad mit Strg an)
+    let radZeit = 0;
+    wurzel.addEventListener("wheel", (ev) => {
+      if (!ev.ctrlKey) return;
+      const f = finde(ev.target);
+      if (!f) return;
+      ev.preventDefault();
+      if (!g || g.el !== f.el || g.rad !== true) {
+        beenden();
+        g = beginnen(f.el, f.w, ev.clientX, ev.clientY);
+        g.rad = true;
+      }
+      const schritt = Math.max(-60, Math.min(60, ev.deltaY));
+      setzen(g.z * Math.exp(-schritt / 300), ev.clientX, ev.clientY);
+      clearTimeout(radZeit);
+      radZeit = setTimeout(() => { if (g?.rad) beenden(); }, 260);
+    }, { passive: false });
+  },
+};
+
 // ------------------------------------------------------------------ ✕ zum Leeren (gleich in allen peBs-Karten)
 // Jedes Eingabe- und Suchfeld (Text, Zahl, Suche, E-Mail, Telefon, Passwort, mehrzeilig) zeigt rechts ein ✕, sobald etwas
 // drinsteht: in Suchfeldern immer, in den anderen Feldern, solange man darin schreibt (am Rechner auch beim Darüberfahren).
@@ -1798,6 +1946,7 @@ class PebsNewsKarte extends HTMLElement {
     PebsPosition.anbinden(this.shadowRoot);
     this._mk = new PebsMarkieren(this.shadowRoot);
     PebsLeeren.anbinden(this.shadowRoot);
+    PebsZoom.anbinden(this.shadowRoot, { wahl: ".pebs-zb", min: 1 }); // Foto mit zwei Fingern größer ziehen
     PebsAktualisieren.anbinden(this.shadowRoot);
     PebsKlappen.anbinden(this.shadowRoot);
     this._d = null;
@@ -2237,7 +2386,7 @@ class PebsNewsKarte extends HTMLElement {
       text = html + (liste ? "</ul>" : "");
     }
     const id = esc(a.id);
-    return `<div class="ganz">${web(a.bild) ? `<img class="titelbild" src="${esc(a.bild)}" alt="" referrerpolicy="no-referrer">` : ""}
+    return `<div class="ganz">${web(a.bild) ? `<div class="pebs-zb"><img class="titelbild" src="${esc(a.bild)}" alt="" referrerpolicy="no-referrer"></div>` : ""}
       ${a.orte.length > 1 ? `<p class="leise">Orte: ${esc(a.orte.join(", "))}</p>` : ""}
       ${a.ganz ? "" : this._hinweis("", "mdi:text-short", "Hier ist nur ein Auszug lesbar, der ganze Text steht auf der Webseite.")}<div class="text">${text}</div>
       <div class="knoepfe"><a class="knopf klein" href="${esc(web(a.url))}" target="_blank" rel="noopener noreferrer"><ha-icon icon="mdi:open-in-new"></ha-icon><span>Quelle öffnen</span></a>
@@ -2331,6 +2480,7 @@ class PebsNewsKarte extends HTMLElement {
       "<b>Bezahlartikel</b> werden erkannt und weggelassen. Rutscht einer durch, kannst du die Seite im Artikel ausblenden.",
       "<b>Nicht alles im Internet</b> ist auffindbar: Gezeigt wird, was die Nachrichtensuche kennt und was deine Quellen melden. Fehlt eine Seite, trag sie unter „Quellen“ ein.",
     ]) : "") + (was === "allgemein" ? teil("leiste", "mdi:help-circle-outline", "Fragezeichen und Zahnrad (neu in 1.11)", [
+      "<b>Mit zwei Fingern zoomen (neu in 1.12):</b> Das Bild eines geöffneten Artikels lässt sich mit zwei Fingern größer und kleiner ziehen; die Stelle zwischen den Fingern bleibt stehen, mit einem Finger schiebst du den Ausschnitt. Am Rechner: Strg + Mausrad. Gezoomt wird nur die Datei in ihrem Rahmen, nicht die ganze Seite.",
       "Alle Erklärungen stehen jetzt hinter dem <b>Fragezeichen</b> rechts über der Karte: „Zur Liste“ und „Allgemein“, bei offenen Einstellungen zuerst „Zu den Einstellungen“.",
       "Das <b>Zahnrad</b> daneben öffnet Wörter, Umkreis, Quellen und Einstellungen direkt unter der Zeile – die Artikel bleiben darunter stehen. Dort stehen auch die Schalter „Im Menü mitzählen“.",
       "Nur die beiden Zeichen öffnen. Der Bereich ist grün (Erklärungen) bzw. blau (Einstellungen) umrandet und lässt sich oben und unten über die Zeile mit dem Pfeil schließen.",
@@ -2537,7 +2687,7 @@ class PebsNewsKarte extends HTMLElement {
       .bild { flex: 0 0 104px; aspect-ratio: 4/3; border-radius: 9px; overflow: hidden; background: var(--wash); } .bild img { width: 100%; height: 100%; object-fit: cover; display: block; } .bild:has(img.weg), img.weg { display: none; }
       .z-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; } .z-text b { font-weight: 500; font-size: 15.5px; line-height: 1.3; overflow-wrap: anywhere; } .neu .z-text b, .auf .z-text b { font-weight: 700; } .z-text small { color: var(--ink2); font-size: 12.5px; } .wo { display: flex; align-items: center; gap: 3px; } .wo ha-icon { --mdc-icon-size: 14px; }
       .oben { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; } .neu-marke { background: var(--akzent); color: var(--text-primary-color, #fff); border-radius: 6px; padding: 1px 7px; font-size: 11px; font-weight: 700; letter-spacing: .04em; } .marke { display: inline-flex; align-items: center; gap: 4px; color: var(--k); font-size: 12px; font-weight: 600; } .marke ha-icon { --mdc-icon-size: 15px; } .stern { --mdc-icon-size: 16px; color: var(--akzent); }
-      .ganz { padding: 0 12px 14px; } .titelbild { width: 100%; max-height: 380px; object-fit: cover; border-radius: 10px; } .text { font-size: 16.5px; line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere; } .text p { margin: 0 0 13px; } .text h3 { font-size: 18px; margin: 20px 0 6px; line-height: 1.3; } .text blockquote { margin: 0 0 13px; padding-left: 12px; border-left: 3px solid var(--akzent); font-style: italic; } .text ul { margin: 0 0 13px; padding-left: 22px; }
+      .ganz { padding: 0 12px 14px; } .pebs-zb { overflow: auto; max-width: 100%; max-height: 75vh; touch-action: pan-x pan-y; -webkit-overflow-scrolling: touch; } .titelbild { display: block; width: 100%; max-height: 380px; object-fit: cover; border-radius: 10px; } .text { font-size: 16.5px; line-height: 1.6; max-width: 70ch; overflow-wrap: anywhere; } .text p { margin: 0 0 13px; } .text h3 { font-size: 18px; margin: 20px 0 6px; line-height: 1.3; } .text blockquote { margin: 0 0 13px; padding-left: 12px; border-left: 3px solid var(--akzent); font-style: italic; } .text ul { margin: 0 0 13px; padding-left: 22px; }
       .regel { display: flex; align-items: center; gap: 6px 16px; flex-wrap: wrap; margin: 8px 0; } .umschalter .an.aus { background: var(--rot); color: #fff; } .art { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; color: var(--akzent); } .art.aus { color: var(--rot); } .art ha-icon { --mdc-icon-size: 14px; }
       .hinweis { display: flex; gap: 10px; padding: 11px 12px; border-radius: 10px; background: var(--wash); margin: 10px 0; font-size: 14px; } .hinweis ha-icon { flex: none; color: var(--akzent); } .hinweis.fehler ha-icon { color: var(--rot); }
       .fortschritt { height: 5px; border-radius: 3px; background: var(--wash); overflow: hidden; margin: 0 0 8px; } .fortschritt span { display: block; height: 100%; background: var(--akzent); transition: width .4s; } .mitte { display: flex; justify-content: center; margin: 14px 0; }
